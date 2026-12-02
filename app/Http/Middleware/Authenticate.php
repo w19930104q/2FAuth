@@ -3,12 +3,14 @@
 namespace App\Http\Middleware;
 
 use App\Events\VisitedByProxyUser;
+use App\Services\Auth\ReverseProxyGuard;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Auth\Middleware\Authenticate as Middleware;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Log;
 
 class Authenticate extends Middleware
 {
@@ -38,6 +40,31 @@ class Authenticate extends Middleware
         foreach ($guards as $guard) {
             if ($this->auth->guard($guard)->check()) {
                 $this->auth->shouldUse($guard);
+
+                // When the reverse-proxy guard is in use every request must
+                // authenticate against the current proxy identity.  If another
+                // guard (e.g. a stale Passport token) slipped through, the
+                // resolved user may not match the REMOTE_USER header.  We
+                // cross-check here and reject the request when there is a
+                // mismatch so that stale tabs cannot keep acting on behalf of
+                // a previous proxy identity.
+                if ($guard === $proxyGuard) {
+                    $proxyGuardInstance = $this->auth->guard($proxyGuard);
+                    if ($proxyGuardInstance instanceof ReverseProxyGuard) {
+                        $proxyUserId = $proxyGuardInstance->getCurrentProxyUserId();
+                        $authUserId  = $proxyGuardInstance->id();
+                        if ($proxyUserId !== null && $authUserId !== null && $proxyUserId !== $authUserId) {
+                            Log::warning(sprintf(
+                                'Identity mismatch: proxy user #%s does not match authenticated user #%s. Rejecting request.',
+                                var_export($proxyUserId, true),
+                                var_export($authUserId, true)
+                            ));
+                            $this->unauthenticated($request, $guards);
+
+                            return;
+                        }
+                    }
+                }
 
                 // We now have an authenticated user so we override the locale already set
                 // by the SetLanguage global middleware

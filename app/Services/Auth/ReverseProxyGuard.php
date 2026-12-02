@@ -8,11 +8,27 @@ namespace App\Services\Auth;
 use Illuminate\Auth\GuardHelpers;
 use Illuminate\Contracts\Auth\Guard;
 use Illuminate\Contracts\Auth\UserProvider;
+use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\Log;
 
 class ReverseProxyGuard implements Guard
 {
     use GuardHelpers;
+
+    /**
+     * The proxy user name resolved from the trusted header on the current
+     * request. Kept so downstream middleware can cross-check identity.
+     *
+     * @var string|null
+     */
+    protected ?string $currentProxyUserName = null;
+
+    /**
+     * Resolved proxy user id, set after a successful retrieval.
+     *
+     * @var int|null
+     */
+    protected ?int $currentProxyUserId = null;
 
     /**
      * Create a new authentication guard.
@@ -74,7 +90,71 @@ class ReverseProxyGuard implements Guard
             }
         }
 
-        return $this->user = $this->provider->retrieveById($identifier);
+        // Stash the raw proxy identity so downstream consumers can
+        // cross-validate without re-parsing headers.
+        $this->currentProxyUserName = $identifier['id'];
+
+        $user = $this->provider->retrieveById($identifier);
+
+        if ($user) {
+            $this->currentProxyUserId = $user->id;
+
+            // When a request carries a laravel_token cookie issued for a
+            // *different* user than the current proxy identity, the stale
+            // token must not be honoured.  Detect the mismatch here and
+            // queue the cookie for removal so the next SPA refresh obtains a
+            // fresh token for the correct proxy identity.
+            $tokenCookieName = 'laravel_token';
+            $tokenJwt = request()->cookie($tokenCookieName);
+            if ($tokenJwt) {
+                try {
+                    $parts = explode('.', $tokenJwt);
+                    if (count($parts) === 3) {
+                        $payload = json_decode(base64_decode(strtr($parts[1], '-_', '+/')), true);
+                        $tokenUserId = $payload['sub'] ?? null;
+                        if ($tokenUserId && (int) $tokenUserId !== (int) $user->id) {
+                            Log::warning(sprintf(
+                                'Stale laravel_token detected: token belongs to user #%s but proxy identity is user #%s (%s). Forcing token refresh.',
+                                var_export($tokenUserId, true),
+                                var_export($user->id, true),
+                                var_export($this->currentProxyUserName, true)
+                            ));
+                            Cookie::queue(Cookie::forget($tokenCookieName));
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    // Cannot decode — remove the cookie to be safe.
+                    Cookie::queue(Cookie::forget($tokenCookieName));
+                }
+            }
+        }
+
+        return $this->user = $user;
+    }
+
+    /**
+     * Return the raw proxy user name from the current request.
+     */
+    public function getCurrentProxyUserName() : ?string
+    {
+        // Trigger resolution if not yet done.
+        if (is_null($this->currentProxyUserName) && is_null($this->user)) {
+            $this->user();
+        }
+
+        return $this->currentProxyUserName;
+    }
+
+    /**
+     * Return the resolved proxy user id from the current request.
+     */
+    public function getCurrentProxyUserId() : ?int
+    {
+        if (is_null($this->currentProxyUserId) && is_null($this->user)) {
+            $this->user();
+        }
+
+        return $this->currentProxyUserId;
     }
 
     /**

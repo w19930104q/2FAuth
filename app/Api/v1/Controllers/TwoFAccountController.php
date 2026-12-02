@@ -317,6 +317,21 @@ class TwoFAccountController extends Controller
                 $validatedData = $request->validate((new TwoFAccountUriRequest)->rules());
                 $twofaccount   = new TwoFAccount;
                 $twofaccount->fillWithURI($validatedData['uri'], Arr::get($validatedData, 'custom_otp') === TwoFAccount::STEAM_TOTP, true);
+
+                // If the URI decodes to an account that already exists in the
+                // database, the caller must be authorized to generate an OTP
+                // for it.  Otherwise a stale browser tab could keep generating
+                // codes for a previous proxy identity by replaying cached URIs.
+                $existing = TwoFAccount::where('legacy_uri', $twofaccount->legacy_uri)
+                    ->orWhere(function ($query) use ($twofaccount) {
+                        $query->where('service', $twofaccount->service)
+                              ->where('account', $twofaccount->account);
+                    })
+                    ->first();
+
+                if ($existing) {
+                    $this->authorize('generateOtp', $existing);
+                }
             }
         }
 
@@ -325,6 +340,17 @@ class TwoFAccountController extends Controller
             $validatedData = $request->validate((new TwoFAccountStoreRequest)->rules());
             $twofaccount   = new TwoFAccount;
             $twofaccount->fillWithOtpParameters($validatedData, true);
+
+            // Same guard as above: if the manual parameters match an existing
+            // persisted account, verify the caller is authorized.
+            $existing = TwoFAccount::where('service', $twofaccount->service)
+                ->where('account', $twofaccount->account)
+                ->where('otp_type', $twofaccount->otp_type)
+                ->first();
+
+            if ($existing) {
+                $this->authorize('generateOtp', $existing);
+            }
         }
 
         if ($isPersistedAccount) {
