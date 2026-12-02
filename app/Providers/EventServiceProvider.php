@@ -16,6 +16,7 @@ use App\Listeners\Authentication\LoginListener;
 use App\Listeners\Authentication\LogoutListener;
 use App\Listeners\Authentication\VisitedByProxyUserListener;
 use App\Listeners\CleanIconStorage;
+use App\Listeners\DeletePreviousOwnerTwoFAccountUserFavorites;
 use App\Listeners\DeleteRevokedTwoFAccountUserFavorites;
 use App\Listeners\DeleteRevokedTwoFAccountUserOrders;
 use App\Listeners\DeleteTwoFAccountOtpLogs;
@@ -64,6 +65,7 @@ class EventServiceProvider extends ServiceProvider
         ],
         TwoFAccountOwnershipTransferred::class => [
             PruneTwoFAccountUserOrdersAfterOwnershipTransfer::class,
+            DeletePreviousOwnerTwoFAccountUserFavorites::class,
             SendTwoFAccountOwnershipTransferredNotification::class,
         ],
         TwoFAccountShared::class => [

@@ -510,6 +510,124 @@ class TwoFAccountServiceTest extends FeatureTestCase
     }
 
     #[Test]
+    public function test_transfer_ownership_inserts_account_at_position_1_for_new_owner()
+    {
+        $owner = User::factory()->create();
+        $newOwner = User::factory()->create();
+        $twofaccount = TwoFAccount::factory()->for($owner)->create();
+
+        TwoFAccounts::transferOwnership($twofaccount, $newOwner);
+
+        $this->assertDatabaseHas('twofaccount_user_orders', [
+            'user_id'        => $newOwner->id,
+            'twofaccount_id' => $twofaccount->id,
+            'position'       => 1,
+        ]);
+    }
+
+    #[Test]
+    public function test_transfer_ownership_shifts_existing_new_owner_orders_down()
+    {
+        $owner = User::factory()->create();
+        $newOwner = User::factory()->create();
+        $existingAccount = TwoFAccount::factory()->for($newOwner)->create();
+        $transferredAccount = TwoFAccount::factory()->for($owner)->create();
+
+        TwoFAccountUserOrder::create([
+            'user_id'        => $newOwner->id,
+            'twofaccount_id' => $existingAccount->id,
+            'position'       => 1,
+        ]);
+
+        TwoFAccounts::transferOwnership($transferredAccount, $newOwner);
+
+        $this->assertDatabaseHas('twofaccount_user_orders', [
+            'user_id'        => $newOwner->id,
+            'twofaccount_id' => $transferredAccount->id,
+            'position'       => 1,
+        ]);
+        $this->assertDatabaseHas('twofaccount_user_orders', [
+            'user_id'        => $newOwner->id,
+            'twofaccount_id' => $existingAccount->id,
+            'position'       => 2,
+        ]);
+    }
+
+    #[Test]
+    public function test_transfer_ownership_does_not_create_duplicate_order_for_new_owner_who_already_has_one()
+    {
+        $owner = User::factory()->create();
+        $newOwner = User::factory()->create();
+        $twofaccount = TwoFAccount::factory()->for($owner)->create();
+
+        // Simulate that the new owner already had an order entry (e.g., from being a shared user)
+        TwoFAccountUserOrder::create([
+            'user_id'        => $newOwner->id,
+            'twofaccount_id' => $twofaccount->id,
+            'position'       => 5,
+        ]);
+
+        TwoFAccounts::transferOwnership($twofaccount, $newOwner);
+
+        $orders = TwoFAccountUserOrder::where('user_id', $newOwner->id)
+            ->where('twofaccount_id', $twofaccount->id)
+            ->get();
+
+        $this->assertCount(1, $orders);
+        $this->assertEquals(1, $orders->first()->position);
+    }
+
+    #[Test]
+    public function test_previous_owner_order_is_not_affected_by_transfer()
+    {
+        $owner = User::factory()->create();
+        $newOwner = User::factory()->create();
+        $otherAccount = TwoFAccount::factory()->for($owner)->create();
+        $transferredAccount = TwoFAccount::factory()->for($owner)->create();
+
+        TwoFAccountUserOrder::create([
+            'user_id'        => $owner->id,
+            'twofaccount_id' => $transferredAccount->id,
+            'position'       => 1,
+        ]);
+        TwoFAccountUserOrder::create([
+            'user_id'        => $owner->id,
+            'twofaccount_id' => $otherAccount->id,
+            'position'       => 2,
+        ]);
+
+        TwoFAccounts::transferOwnership($transferredAccount, $newOwner);
+
+        // The previous owner's order for otherAccount should still be at position 2
+        $this->assertDatabaseHas('twofaccount_user_orders', [
+            'user_id'        => $owner->id,
+            'twofaccount_id' => $otherAccount->id,
+            'position'       => 2,
+        ]);
+    }
+
+    #[Test]
+    public function test_transfer_ownership_clears_previous_owner_favorite()
+    {
+        $owner = User::factory()->create();
+        $newOwner = User::factory()->create();
+        $twofaccount = TwoFAccount::factory()->for($owner)->create();
+
+        TwoFAccountUserFavorite::create([
+            'user_id'        => $owner->id,
+            'twofaccount_id' => $twofaccount->id,
+        ]);
+
+        TwoFAccounts::transferOwnership($twofaccount, $newOwner);
+
+        $this->assertDatabaseMissing('twofaccount_user_favorites', [
+            'user_id'        => $owner->id,
+            'twofaccount_id' => $twofaccount->id,
+        ]);
+    }
+
+
+    #[Test]
     public function test_save_order_for_user_persists_requested_order_and_appends_omitted_visible_accounts()
     {
         $user = User::factory()->create();

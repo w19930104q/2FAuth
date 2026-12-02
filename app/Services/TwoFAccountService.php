@@ -279,6 +279,10 @@ class TwoFAccountService
      *
      * Keeps existing share audit trail untouched and only removes obsolete
      * explicit share to the new owner if it exists.
+     *
+     * Inserts the account at position 1 for the new owner, shifting any
+     * existing order entries down so the transferred account appears at the
+     * top of their list.
      */
     public static function transferOwnership(TwoFAccount $twofaccount, User $newOwner) : TwoFAccount
     {
@@ -297,6 +301,8 @@ class TwoFAccountService
                 ->where('scope', TwoFAccountShare::SCOPE_USER)
                 ->where('shared_with_user_id', $newOwner->id)
                 ->delete();
+
+            self::insertAccountAtTopForUser($twofaccount, $newOwner);
         });
 
         $refreshedTwofaccount = $twofaccount->refresh();
@@ -304,6 +310,34 @@ class TwoFAccountService
         event(new TwoFAccountOwnershipTransferred($refreshedTwofaccount, $previousOwner));
 
         return $refreshedTwofaccount;
+    }
+
+    /**
+     * Insert the given account at position 1 for the target user, shifting
+     * any existing order entries for that user down by one.
+     *
+     * Uses upsert to safely handle the case where the target user already
+     * has an order entry for this account (e.g. from being a prior shared
+     * user who had reordered their list).
+     */
+    private static function insertAccountAtTopForUser(TwoFAccount $twofaccount, User $user) : void
+    {
+        TwoFAccountUserOrder::query()
+            ->where('user_id', $user->id)
+            ->where('twofaccount_id', '!=', (int) $twofaccount->id)
+            ->increment('position');
+
+        TwoFAccountUserOrder::query()->upsert(
+            [
+                [
+                    'user_id'        => (int) $user->id,
+                    'twofaccount_id' => (int) $twofaccount->id,
+                    'position'       => 1,
+                ],
+            ],
+            ['user_id', 'twofaccount_id'],
+            ['position'],
+        );
     }
 
     /**
