@@ -304,7 +304,7 @@ class TwoFAccountShareControllerTest extends FeatureTestCase
     }
 
     #[Test]
-    public function test_store_returns_conflict_when_shared_with_all_users()
+    public function test_store_re_includes_users_when_shared_with_all_users()
     {
         Settings::set('enableAllUsersSharingScope', true);
 
@@ -315,26 +315,30 @@ class TwoFAccountShareControllerTest extends FeatureTestCase
             'created_by_user_id' => $this->owner->id,
         ]);
 
+        TwoFAccountShare::create([
+            'twofaccount_id' => $this->twofaccount->id,
+            'shared_with_user_id' => $this->targetUser->id,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
+            'created_by_user_id' => $this->owner->id,
+        ]);
+
         $this->actingAs($this->owner, 'api-guard')
             ->json('POST', '/api/v1/twofaccounts/' . $this->twofaccount->id . '/shares', [
-                'user_ids' => [$this->targetUser->id, $this->thirdUser->id],
+                'user_ids' => [$this->targetUser->id],
             ])
-            ->assertStatus(409)
-            ->assertJsonStructure([
-                'message',
-                'reason',
-            ]);
+            ->assertStatus(201)
+            ->assertJsonPath('is_shared_with_all', true);
 
         $this->assertDatabaseMissing('twofaccount_shares', [
             'twofaccount_id' => $this->twofaccount->id,
             'shared_with_user_id' => $this->targetUser->id,
-            'scope' => TwoFAccountShare::SCOPE_USER,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
         ]);
 
-        $this->assertDatabaseMissing('twofaccount_shares', [
+        $this->assertDatabaseHas('twofaccount_shares', [
             'twofaccount_id' => $this->twofaccount->id,
-            'shared_with_user_id' => $this->thirdUser->id,
-            'scope' => TwoFAccountShare::SCOPE_USER,
+            'shared_with_user_id' => null,
+            'scope' => TwoFAccountShare::SCOPE_ALL_USERS,
         ]);
 
         Settings::set('enableAllUsersSharingScope', false);
@@ -467,16 +471,9 @@ class TwoFAccountShareControllerTest extends FeatureTestCase
     }
 
     #[Test]
-    public function test_destroy_returns_conflict_when_shared_with_all_users()
+    public function test_destroy_excludes_user_when_shared_with_all_users()
     {
         Settings::set('enableAllUsersSharingScope', true);
-
-        TwoFAccountShare::create([
-            'twofaccount_id' => $this->twofaccount->id,
-            'shared_with_user_id' => $this->targetUser->id,
-            'scope' => TwoFAccountShare::SCOPE_USER,
-            'created_by_user_id' => $this->owner->id,
-        ]);
 
         TwoFAccountShare::create([
             'twofaccount_id' => $this->twofaccount->id,
@@ -487,16 +484,18 @@ class TwoFAccountShareControllerTest extends FeatureTestCase
 
         $this->actingAs($this->owner, 'api-guard')
             ->json('DELETE', '/api/v1/twofaccounts/' . $this->twofaccount->id . '/shares/' . $this->targetUser->id)
-            ->assertStatus(409)
-            ->assertJsonStructure([
-                'message',
-                'reason',
-            ]);
+            ->assertNoContent();
 
         $this->assertDatabaseHas('twofaccount_shares', [
             'twofaccount_id' => $this->twofaccount->id,
             'shared_with_user_id' => $this->targetUser->id,
-            'scope' => TwoFAccountShare::SCOPE_USER,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
+        ]);
+
+        $this->assertDatabaseHas('twofaccount_shares', [
+            'twofaccount_id' => $this->twofaccount->id,
+            'shared_with_user_id' => null,
+            'scope' => TwoFAccountShare::SCOPE_ALL_USERS,
         ]);
 
         Settings::set('enableAllUsersSharingScope', false);

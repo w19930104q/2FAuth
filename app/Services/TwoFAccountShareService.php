@@ -21,11 +21,19 @@ class TwoFAccountShareService
     public function shareWithUsers(TwoFAccount $twofaccount, User $owner, Collection $targetUsers) : Collection
     {
         if (Settings::get('enableAllUsersSharingScope') && $this->isSharedWithAll($twofaccount)) {
-            return $targetUsers->map(function (User $targetUser) {
+            return $targetUsers->map(function (User $targetUser) use ($twofaccount, $owner) {
+                $result = $this->removeExclusionForUser($twofaccount, $owner, $targetUser);
+
                 return [
                     'user'    => $targetUser,
-                    'created' => false,
+                    'created' => $result['created'],
                 ];
+            })->tap(function (Collection $results) use ($twofaccount, $owner) {
+                $recipients = $results->where('created', true)->pluck('user')->values();
+
+                if ($recipients->isNotEmpty()) {
+                    event(new TwoFAccountShared($twofaccount, $owner, $recipients, TwoFAccountShare::SCOPE_ALL_USERS));
+                }
             });
         }
 
@@ -57,10 +65,7 @@ class TwoFAccountShareService
     public function shareWithUser(TwoFAccount $twofaccount, User $owner, User $targetUser, bool $triggersEvent = true) : array
     {
         if (Settings::get('enableAllUsersSharingScope') && $this->isSharedWithAll($twofaccount)) {
-            return [
-                'share'   => null,
-                'created' => false,
-            ];
+            return $this->removeExclusionForUser($twofaccount, $owner, $targetUser, $triggersEvent);
         }
 
         if (! Settings::get('enableAllUsersSharingScope') && $this->isSharedWithAll($twofaccount)) {
@@ -89,12 +94,54 @@ class TwoFAccountShareService
     }
 
     /**
+     * Remove an exclusion record for a user who was previously revoked from an all-users share.
+     *
+     * @return array{share: TwoFAccountShare|null, created: bool}
+     */
+    private function removeExclusionForUser(TwoFAccount $twofaccount, User $owner, User $targetUser, bool $triggersEvent = true) : array
+    {
+        $deletedRows = TwoFAccountShare::query()
+            ->where('twofaccount_id', $twofaccount->id)
+            ->where('scope', TwoFAccountShare::SCOPE_EXCLUDED)
+            ->where('shared_with_user_id', $targetUser->id)
+            ->delete();
+
+        if ($triggersEvent && $deletedRows > 0) {
+            event(new TwoFAccountShared($twofaccount, $owner, collect([$targetUser]), TwoFAccountShare::SCOPE_ALL_USERS));
+        }
+
+        return [
+            'share'   => null,
+            'created' => $deletedRows > 0,
+        ];
+    }
+
+    /**
      * Revoke a single user share
      *
      * @return int number of revoked rows
      */
     public function revokeUserShare(TwoFAccount $twofaccount, User $targetUser) : int
     {
+        if ($this->isSharedWithAll($twofaccount)) {
+            $share = TwoFAccountShare::firstOrCreate(
+                [
+                    'twofaccount_id'      => $twofaccount->id,
+                    'scope'               => TwoFAccountShare::SCOPE_EXCLUDED,
+                    'shared_with_user_id' => $targetUser->id,
+                ],
+                [
+                    'created_by_user_id' => $twofaccount->user_id,
+                ]
+            );
+
+            if ($twofaccount->user) {
+                event(new TwoFAccountShareRevoked($twofaccount, $twofaccount->user, collect([$targetUser]), TwoFAccountShare::SCOPE_ALL_USERS));
+            }
+
+            return 1;
+        }
+
         $deletedRows = TwoFAccountShare::query()
             ->where('twofaccount_id', $twofaccount->id)
             ->where('scope', TwoFAccountShare::SCOPE_USER)
@@ -154,6 +201,8 @@ class TwoFAccountShareService
             ]
         );
 
+        $this->deleteAllExclusions($twofaccount);
+
         if ($share->wasRecentlyCreated) {
             $recipients = User::where('id', '!=', $owner->id)->orderBy('id')->get();
 
@@ -181,6 +230,8 @@ class TwoFAccountShareService
             ->where('twofaccount_id', $twofaccount->id)
             ->where('scope', TwoFAccountShare::SCOPE_ALL_USERS)
             ->delete();
+
+        $this->deleteAllExclusions($twofaccount);
 
         if ($deletedRows > 0 && $actor) {
             $recipients = User::where('id', '!=', $actor->id)->orderBy('id')->get();
@@ -225,6 +276,18 @@ class TwoFAccountShareService
     }
 
     /**
+     * Check if a specific user is excluded from an all-users share.
+     */
+    public function isExcludedFromAll(TwoFAccount $twofaccount, User $user) : bool
+    {
+        return TwoFAccountShare::query()
+            ->where('twofaccount_id', $twofaccount->id)
+            ->where('scope', TwoFAccountShare::SCOPE_EXCLUDED)
+            ->where('shared_with_user_id', $user->id)
+            ->exists();
+    }
+
+    /**
      * Remove stale all-users scope share rows for a twofaccount.
      */
     private function deleteAllUsersScopeShare(TwoFAccount $twofaccount) : int
@@ -232,6 +295,17 @@ class TwoFAccountShareService
         return TwoFAccountShare::query()
             ->where('twofaccount_id', $twofaccount->id)
             ->where('scope', TwoFAccountShare::SCOPE_ALL_USERS)
+            ->delete();
+    }
+
+    /**
+     * Delete all exclusion records for a twofaccount.
+     */
+    private function deleteAllExclusions(TwoFAccount $twofaccount) : int
+    {
+        return TwoFAccountShare::query()
+            ->where('twofaccount_id', $twofaccount->id)
+            ->where('scope', TwoFAccountShare::SCOPE_EXCLUDED)
             ->delete();
     }
 }

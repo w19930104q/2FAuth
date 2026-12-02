@@ -16,6 +16,7 @@ use App\Models\Traits\CanEncryptField;
 use Database\Factories\TwoFAccountFactory;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -276,25 +277,29 @@ class TwoFAccount extends Model
             return false;
         }
 
-        $allUsersSharingScopeEnabled = Settings::get('enableAllUsersSharingScope');
-
         if ($this->isOwnedBy($user)) {
             return false;
         }
 
-        return $this->shares()
-            ->where(function ($query) use ($user, $allUsersSharingScopeEnabled) {
-                $query->where(function ($innerQuery) use ($user) {
-                    $innerQuery
-                        ->where('scope', TwoFAccountShare::SCOPE_USER)
-                        ->where('shared_with_user_id', $user->id);
-                });
+        if ($this->shares()
+            ->where('scope', TwoFAccountShare::SCOPE_USER)
+            ->where('shared_with_user_id', $user->id)
+            ->exists()
+        ) {
+            return true;
+        }
 
-                if ($allUsersSharingScopeEnabled) {
-                    $query->orWhere('scope', TwoFAccountShare::SCOPE_ALL_USERS);
-                }
-            })
-            ->exists();
+        if (Settings::get('enableAllUsersSharingScope') && $this->shares()
+            ->where('scope', TwoFAccountShare::SCOPE_ALL_USERS)
+            ->exists()
+        ) {
+            return ! $this->shares()
+                ->where('scope', TwoFAccountShare::SCOPE_EXCLUDED)
+                ->where('shared_with_user_id', $user->id)
+                ->exists();
+        }
+
+        return false;
     }
 
     /**
@@ -340,7 +345,17 @@ class TwoFAccount extends Model
                             });
 
                         if ($allUsersSharingScopeEnabled) {
-                            $scopeQuery->orWhere('scope', TwoFAccountShare::SCOPE_ALL_USERS);
+                            $scopeQuery->orWhere(function ($allUsersQuery) use ($user) {
+                                $allUsersQuery
+                                    ->where('scope', TwoFAccountShare::SCOPE_ALL_USERS)
+                                    ->whereNotExists(function ($excludeQuery) use ($user) {
+                                        $excludeQuery->select(\DB::raw(1))
+                                            ->from('twofaccount_shares as excluded')
+                                            ->whereColumn('excluded.twofaccount_id', 'twofaccount_shares.twofaccount_id')
+                                            ->where('excluded.scope', TwoFAccountShare::SCOPE_EXCLUDED)
+                                            ->where('excluded.shared_with_user_id', $user->id);
+                                    });
+                            });
                         }
                     });
                 });

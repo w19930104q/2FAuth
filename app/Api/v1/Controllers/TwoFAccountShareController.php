@@ -57,10 +57,6 @@ class TwoFAccountShareController extends Controller
     {
         $this->authorize('manageShares', $twofaccount);
 
-        if (Settings::get('enableAllUsersSharingScope') && $this->twoFAccountShareService->isSharedWithAll($twofaccount)) {
-            return $this->shareAllConflictResponse();
-        }
-
         $targetUsers = User::whereIn('id', $request->validated('user_ids'))->orderBy('id')->get();
 
         if ($targetUsers->contains(fn (User $targetUser) => $twofaccount->isOwnedBy($targetUser))) {
@@ -125,10 +121,6 @@ class TwoFAccountShareController extends Controller
     {
         $this->authorize('manageShares', $twofaccount);
 
-        if (Settings::get('enableAllUsersSharingScope') && $this->twoFAccountShareService->isSharedWithAll($twofaccount)) {
-            return $this->shareAllConflictResponse();
-        }
-
         $this->twoFAccountShareService->revokeUserShare($twofaccount, $user);
 
         Log::info(sprintf('Share with User ID #%s of TwoFAccount #%s owned by User ID #%s has been revoked by User ID #%s', $user->id, $twofaccount->id, $twofaccount->user_id, $request->user()->id));
@@ -173,14 +165,4 @@ class TwoFAccountShareController extends Controller
         ], $result['created'] ? 201 : 200);
     }
 
-    /**
-     * Return a conflict response for actions that cannot be performed when the account is shared with all users.
-     */
-    private function shareAllConflictResponse() : JsonResponse
-    {
-        return response()->json([
-            'message' => 'conflict',
-            'reason'  => __('error.this_account_is_already_shared_with_all'),
-        ], 409);
-    }
 }

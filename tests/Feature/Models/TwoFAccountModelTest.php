@@ -737,4 +737,120 @@ class TwoFAccountModelTest extends FeatureTestCase
         $this->assertCount(1, $orphans);
         $this->assertEquals($orphan->id, $orphans[0]->id);
     }
+
+    #[Test]
+    public function test_isSharedWith_returns_false_when_user_is_excluded_from_all_users_share()
+    {
+        Settings::set('enableSharing', true);
+        Settings::set('enableAllUsersSharingScope', true);
+
+        $owner = User::factory()->create();
+        $targetUser = User::factory()->create();
+        $twofaccount = TwoFAccount::factory()->for($owner)->create();
+
+        TwoFAccountShare::create([
+            'twofaccount_id' => $twofaccount->id,
+            'shared_with_user_id' => null,
+            'scope' => TwoFAccountShare::SCOPE_ALL_USERS,
+            'created_by_user_id' => $owner->id,
+        ]);
+
+        TwoFAccountShare::create([
+            'twofaccount_id' => $twofaccount->id,
+            'shared_with_user_id' => $targetUser->id,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
+            'created_by_user_id' => $owner->id,
+        ]);
+
+        $this->assertFalse($twofaccount->isSharedWith($targetUser));
+
+        Settings::set('enableAllUsersSharingScope', false);
+    }
+
+    #[Test]
+    public function test_scopeVisibleTo_excludes_user_with_exclusion_record_from_all_users_share()
+    {
+        Settings::set('enableSharing', true);
+        Settings::set('enableAllUsersSharingScope', true);
+
+        $owner = User::factory()->create();
+        $targetUser = User::factory()->create();
+        $otherUser = User::factory()->create();
+
+        $allUsersSharedAccount = TwoFAccount::factory()->for($owner)->create();
+
+        TwoFAccountShare::create([
+            'twofaccount_id' => $allUsersSharedAccount->id,
+            'shared_with_user_id' => null,
+            'scope' => TwoFAccountShare::SCOPE_ALL_USERS,
+            'created_by_user_id' => $owner->id,
+        ]);
+
+        TwoFAccountShare::create([
+            'twofaccount_id' => $allUsersSharedAccount->id,
+            'shared_with_user_id' => $targetUser->id,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
+            'created_by_user_id' => $owner->id,
+        ]);
+
+        $visibleForExcluded = TwoFAccount::visibleTo($targetUser)->pluck('id')->all();
+        $visibleForOther = TwoFAccount::visibleTo($otherUser)->pluck('id')->all();
+
+        $this->assertNotContains($allUsersSharedAccount->id, $visibleForExcluded);
+        $this->assertContains($allUsersSharedAccount->id, $visibleForOther);
+
+        Settings::set('enableAllUsersSharingScope', false);
+    }
+
+    #[Test]
+    public function test_isSharedWith_returns_true_when_not_excluded_from_all_users_share()
+    {
+        Settings::set('enableSharing', true);
+        Settings::set('enableAllUsersSharingScope', true);
+
+        $owner = User::factory()->create();
+        $targetUser = User::factory()->create();
+        $twofaccount = TwoFAccount::factory()->for($owner)->create();
+
+        TwoFAccountShare::create([
+            'twofaccount_id' => $twofaccount->id,
+            'shared_with_user_id' => null,
+            'scope' => TwoFAccountShare::SCOPE_ALL_USERS,
+            'created_by_user_id' => $owner->id,
+        ]);
+
+        $this->assertTrue($twofaccount->isSharedWith($targetUser));
+
+        Settings::set('enableAllUsersSharingScope', false);
+    }
+
+    #[Test]
+    public function test_canGenerateOtp_returns_false_for_excluded_user_on_all_users_share()
+    {
+        Settings::set('enableSharing', true);
+        Settings::set('enableAllUsersSharingScope', true);
+
+        $owner = User::factory()->create();
+        $targetUser = User::factory()->create();
+        $twofaccount = TwoFAccount::factory()->for($owner)->create();
+
+        TwoFAccountShare::create([
+            'twofaccount_id' => $twofaccount->id,
+            'shared_with_user_id' => null,
+            'scope' => TwoFAccountShare::SCOPE_ALL_USERS,
+            'created_by_user_id' => $owner->id,
+        ]);
+
+        TwoFAccountShare::create([
+            'twofaccount_id' => $twofaccount->id,
+            'shared_with_user_id' => $targetUser->id,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
+            'created_by_user_id' => $owner->id,
+        ]);
+
+        $this->assertFalse($twofaccount->canGenerateOtp($targetUser));
+
+        Settings::set('enableAllUsersSharingScope', false);
+    }
+
 }

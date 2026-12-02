@@ -394,7 +394,17 @@ class TwoFAccountController extends Controller
                             });
 
                         if ($allUsersSharingScopeEnabled) {
-                            $scopeQuery->orWhere('scope', TwoFAccountShare::SCOPE_ALL_USERS);
+                            $scopeQuery->orWhere(function ($allUsersQuery) use ($request) {
+                                $allUsersQuery
+                                    ->where('scope', TwoFAccountShare::SCOPE_ALL_USERS)
+                                    ->whereNotExists(function ($excludeQuery) use ($request) {
+                                        $excludeQuery->select(\DB::raw(1))
+                                            ->from('twofaccount_shares as excluded')
+                                            ->whereColumn('excluded.twofaccount_id', 'twofaccount_shares.twofaccount_id')
+                                            ->where('excluded.scope', TwoFAccountShare::SCOPE_EXCLUDED)
+                                            ->where('excluded.shared_with_user_id', $request->user()->id);
+                                    });
+                            });
                         }
                     });
                 })

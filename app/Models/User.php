@@ -270,7 +270,8 @@ class User extends Authenticatable implements HasLocalePreference, OAuthenticata
      */
     public function sharedTwofaccounts()
     {
-        $query = $this->hasMany(TwoFAccountShare::class, 'created_by_user_id');
+        $query = $this->hasMany(TwoFAccountShare::class, 'created_by_user_id')
+            ->where('scope', '!=', TwoFAccountShare::SCOPE_EXCLUDED);
 
         if (! Settings::get('enableSharing')) {
             return $query->where('id', -1); // Return empty result if sharing is disabled
@@ -290,7 +291,8 @@ class User extends Authenticatable implements HasLocalePreference, OAuthenticata
      */
     public function borrowedTwofaccounts()
     {
-        $query = $this->hasMany(TwoFAccountShare::class, 'shared_with_user_id');
+        $query = $this->hasMany(TwoFAccountShare::class, 'shared_with_user_id')
+            ->where('scope', '!=', TwoFAccountShare::SCOPE_EXCLUDED);
 
         if (! Settings::get('enableSharing')) {
             return $query->where('id', -1); // Return empty result if sharing is disabled

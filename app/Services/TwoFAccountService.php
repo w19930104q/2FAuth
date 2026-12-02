@@ -246,6 +246,26 @@ class TwoFAccountService
         }
 
         if (Settings::get('enableAllUsersSharingScope') && app()->make(TwoFAccountShareService::class)->isSharedWithAll($twofaccount)) {
+            $excludedUserIds = TwoFAccountShare::query()
+                ->where('twofaccount_id', $twofaccountId)
+                ->where('scope', TwoFAccountShare::SCOPE_EXCLUDED)
+                ->whereNotNull('shared_with_user_id')
+                ->pluck('shared_with_user_id')
+                ->map(static fn ($id) => (int) $id)
+                ->values();
+
+            if ($excludedUserIds->isNotEmpty()) {
+                TwoFAccountUserOrder::query()
+                    ->where('twofaccount_id', $twofaccountId)
+                    ->whereIn('user_id', $excludedUserIds->all())
+                    ->delete();
+
+                TwoFAccountUserFavorite::query()
+                    ->where('twofaccount_id', $twofaccountId)
+                    ->whereIn('user_id', $excludedUserIds->all())
+                    ->delete();
+            }
+
             return;
         }
 

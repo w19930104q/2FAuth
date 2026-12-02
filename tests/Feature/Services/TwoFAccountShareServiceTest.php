@@ -419,4 +419,166 @@ class TwoFAccountShareServiceTest extends FeatureTestCase
 
         $this->assertCount(0, $users);
     }
+
+    #[Test]
+    public function test_revoke_user_share_when_shared_with_all_creates_exclusion_record() : void
+    {
+        Settings::set('enableAllUsersSharingScope', true);
+
+        $targetUser = User::factory()->create();
+
+        $this->service->shareWithAll($this->twofaccount, $this->owner);
+
+        $deletedRows = $this->service->revokeUserShare($this->twofaccount, $targetUser);
+
+        $this->assertEquals(1, $deletedRows);
+        $this->assertDatabaseHas('twofaccount_shares', [
+            'twofaccount_id' => $this->twofaccount->id,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
+            'shared_with_user_id' => $targetUser->id,
+        ]);
+        $this->assertDatabaseHas('twofaccount_shares', [
+            'twofaccount_id' => $this->twofaccount->id,
+            'scope' => TwoFAccountShare::SCOPE_ALL_USERS,
+            'shared_with_user_id' => null,
+        ]);
+
+        Settings::set('enableAllUsersSharingScope', false);
+    }
+
+    #[Test]
+    public function test_share_with_user_removes_exclusion_when_shared_with_all() : void
+    {
+        Settings::set('enableAllUsersSharingScope', true);
+
+        $targetUser = User::factory()->create();
+
+        $this->service->shareWithAll($this->twofaccount, $this->owner);
+        $this->service->revokeUserShare($this->twofaccount, $targetUser);
+
+        $this->assertDatabaseHas('twofaccount_shares', [
+            'twofaccount_id' => $this->twofaccount->id,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
+            'shared_with_user_id' => $targetUser->id,
+        ]);
+
+        $result = $this->service->shareWithUser($this->twofaccount, $this->owner, $targetUser);
+
+        $this->assertTrue($result['created']);
+        $this->assertDatabaseMissing('twofaccount_shares', [
+            'twofaccount_id' => $this->twofaccount->id,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
+            'shared_with_user_id' => $targetUser->id,
+        ]);
+
+        Settings::set('enableAllUsersSharingScope', false);
+    }
+
+    #[Test]
+    public function test_share_with_all_clears_existing_exclusions() : void
+    {
+        Settings::set('enableAllUsersSharingScope', true);
+
+        $targetUserA = User::factory()->create();
+        $targetUserB = User::factory()->create();
+
+        $this->service->shareWithAll($this->twofaccount, $this->owner);
+        $this->service->revokeUserShare($this->twofaccount, $targetUserA);
+        $this->service->revokeUserShare($this->twofaccount, $targetUserB);
+
+        $this->assertDatabaseHas('twofaccount_shares', [
+            'twofaccount_id' => $this->twofaccount->id,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
+            'shared_with_user_id' => $targetUserA->id,
+        ]);
+        $this->assertDatabaseHas('twofaccount_shares', [
+            'twofaccount_id' => $this->twofaccount->id,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
+            'shared_with_user_id' => $targetUserB->id,
+        ]);
+
+        $this->service->shareWithAll($this->twofaccount, $this->owner);
+
+        $this->assertDatabaseMissing('twofaccount_shares', [
+            'twofaccount_id' => $this->twofaccount->id,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
+        ]);
+
+        Settings::set('enableAllUsersSharingScope', false);
+    }
+
+    #[Test]
+    public function test_unshare_with_all_clears_existing_exclusions() : void
+    {
+        Settings::set('enableAllUsersSharingScope', true);
+
+        $targetUser = User::factory()->create();
+
+        $this->service->shareWithAll($this->twofaccount, $this->owner);
+        $this->service->revokeUserShare($this->twofaccount, $targetUser);
+
+        $this->assertDatabaseHas('twofaccount_shares', [
+            'twofaccount_id' => $this->twofaccount->id,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
+            'shared_with_user_id' => $targetUser->id,
+        ]);
+
+        $this->service->unshareWithAll($this->twofaccount);
+
+        $this->assertDatabaseMissing('twofaccount_shares', [
+            'twofaccount_id' => $this->twofaccount->id,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
+        ]);
+        $this->assertDatabaseMissing('twofaccount_shares', [
+            'twofaccount_id' => $this->twofaccount->id,
+            'scope' => TwoFAccountShare::SCOPE_ALL_USERS,
+        ]);
+
+        Settings::set('enableAllUsersSharingScope', false);
+    }
+
+    #[Test]
+    public function test_share_with_users_removes_exclusions_when_shared_with_all() : void
+    {
+        Settings::set('enableAllUsersSharingScope', true);
+
+        $targetUserA = User::factory()->create();
+        $targetUserB = User::factory()->create();
+
+        $this->service->shareWithAll($this->twofaccount, $this->owner);
+        $this->service->revokeUserShare($this->twofaccount, $targetUserA);
+        $this->service->revokeUserShare($this->twofaccount, $targetUserB);
+
+        $results = $this->service->shareWithUsers($this->twofaccount, $this->owner, collect([$targetUserA, $targetUserB]));
+
+        $this->assertCount(2, $results);
+        $this->assertTrue($results[0]['created']);
+        $this->assertTrue($results[1]['created']);
+
+        $this->assertDatabaseMissing('twofaccount_shares', [
+            'twofaccount_id' => $this->twofaccount->id,
+            'scope' => TwoFAccountShare::SCOPE_EXCLUDED,
+        ]);
+
+        Settings::set('enableAllUsersSharingScope', false);
+    }
+
+    #[Test]
+    public function test_is_excluded_from_all_returns_correct_state() : void
+    {
+        Settings::set('enableAllUsersSharingScope', true);
+
+        $targetUser = User::factory()->create();
+
+        $this->service->shareWithAll($this->twofaccount, $this->owner);
+
+        $this->assertFalse($this->service->isExcludedFromAll($this->twofaccount, $targetUser));
+
+        $this->service->revokeUserShare($this->twofaccount, $targetUser);
+
+        $this->assertTrue($this->service->isExcludedFromAll($this->twofaccount, $targetUser));
+
+        Settings::set('enableAllUsersSharingScope', false);
+    }
+
 }

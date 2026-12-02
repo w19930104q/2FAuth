@@ -29,6 +29,8 @@ class TwoFAccountShare extends Model
 
     public const SCOPE_ALL_USERS = 'all_users';
 
+    public const SCOPE_EXCLUDED = 'excluded';
+
     /**
      * @var string
      */
