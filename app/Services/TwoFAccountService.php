@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Events\TwoFAccountOwnershipTransferred;
 use App\Facades\Settings;
+use App\Facades\Groups;
 use App\Factories\MigratorFactoryInterface;
 use App\Helpers\Helpers;
 use App\Models\TwoFAccount;
@@ -106,6 +107,44 @@ class TwoFAccountService
         $twofaccounts = $migrator->migrate($migrationPayload);
 
         return self::markAsDuplicate($twofaccounts);
+    }
+
+    /**
+     * Batch import migrated accounts into the database in a single transaction.
+     * Uses legacy_uri (the verifiable identity) for duplicate detection.
+     *
+     * @param  string  $migrationPayload  Migration payload from 2FA apps export feature
+     * @param  int|null  $groupId  Optional group ID to assign imported accounts to
+     * @return array{imported: int, duplicates: int}
+     */
+    public function batchImport(string $migrationPayload, ?int $groupId = null) : array
+    {
+        $user          = Auth::user();
+        $twofaccounts  = $this->migrate($migrationPayload);
+        $imported      = 0;
+        $duplicates    = 0;
+
+        DB::transaction(function () use ($twofaccounts, $user, $groupId, &$imported, &$duplicates) {
+            foreach ($twofaccounts as $twofaccount) {
+                if ($twofaccount->id === TwoFAccount::DUPLICATE_ID || $twofaccount->id === TwoFAccount::FAKE_ID) {
+                    $duplicates++;
+                    continue;
+                }
+
+                $user->twofaccounts()->save($twofaccount);
+                $imported++;
+
+                if ($groupId) {
+                    Groups::assign($twofaccount->id, $user, $groupId);
+                }
+            }
+
+            if ($imported === 0) {
+                throw new \RuntimeException('No accounts to import');
+            }
+        });
+
+        return ['imported' => $imported, 'duplicates' => $duplicates];
     }
 
     /**
@@ -308,7 +347,8 @@ class TwoFAccountService
 
     /**
      * Return the given collection with items marked as Duplicates (using id=-1) if similar records exist
-     * in the authenticated user accounts
+     * in the authenticated user accounts or within the import payload itself.
+     * Duplicate detection is based on legacy_uri (the verifiable identity of a 2FA account).
      *
      * @param  Collection<int|string, TwoFAccount>  $twofaccounts
      * @return Collection<int|string, TwoFAccount>
@@ -317,17 +357,35 @@ class TwoFAccountService
     {
         $userTwofaccounts = Auth::user()->twofaccounts;
 
-        $twofaccounts = $twofaccounts->map(function ($twofaccount, $key) use ($userTwofaccounts) {
-            if ($userTwofaccounts->contains(function ($value, $key) use ($twofaccount) {
-                return $value->secret == $twofaccount->secret
-                    && $value->service == $twofaccount->service
-                    && $value->account == $twofaccount->account
-                    && $value->otp_type == $twofaccount->otp_type
-                    && $value->digits == $twofaccount->digits
-                    && $value->algorithm == $twofaccount->algorithm;
-            })) {
+        // Build a set of normalized legacy_uris from existing user accounts
+        $existingUris = $userTwofaccounts
+            ->map(fn ($account) => self::normalizeUri($account->legacy_uri))
+            ->filter()
+            ->values()
+            ->toArray();
+
+        // Track URIs seen within this import payload for intra-payload duplicate detection
+        $seenUris = [];
+
+        $twofaccounts = $twofaccounts->map(function ($twofaccount, $key) use (&$existingUris, &$seenUris) {
+            $uri           = $twofaccount->legacy_uri ?: $twofaccount->getURI();
+            $normalizedUri = self::normalizeUri($uri);
+
+            // Check against existing user accounts by verifiable identity
+            if (in_array($normalizedUri, $existingUris)) {
                 $twofaccount->id = TwoFAccount::DUPLICATE_ID;
+
+                return $twofaccount;
             }
+
+            // Check against already-seen URIs within this import payload
+            if (in_array($normalizedUri, $seenUris)) {
+                $twofaccount->id = TwoFAccount::DUPLICATE_ID;
+
+                return $twofaccount;
+            }
+
+            $seenUris[] = $normalizedUri;
 
             return $twofaccount;
         });
@@ -398,4 +456,30 @@ class TwoFAccountService
             })
             ->values();
     }
+
+    /**
+     * Normalize an otpauth URI for reliable duplicate comparison.
+     *
+     * Strips the 'image' query parameter that may differ between otherwise
+     * identical accounts while preserving the core identity fields.
+     *
+     * @param  string  $uri
+     * @return string
+     */
+    private static function normalizeUri(string $uri) : string
+    {
+        $parts = parse_url($uri);
+
+        if ($parts === false || ! isset($parts['query'])) {
+            return $uri;
+        }
+
+        $query = $parts['query'];
+
+        // Remove the 'image' query parameter as it is not part of the account identity
+        $query = preg_replace('/&?image=[^&]*/', '', $query);
+
+        return rtrim($parts['scheme'] . '://' . $parts['host'] . ($parts['path'] ?? '') . '?' . $query, '?');
+    }
 }
+

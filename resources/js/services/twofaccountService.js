@@ -67,6 +67,10 @@ export default {
         return apiClient.post('/twofaccounts/migration', { payload: payload, withSecret: true }, { ...config })
     },
 
+    batchImport(payload, config = {}) {
+        return apiClient.post('/twofaccounts/import', { payload: payload }, { ...config })
+    },
+
     count(config = {}) {
         return apiClient.get('/twofaccounts/count', { ...config })
     },

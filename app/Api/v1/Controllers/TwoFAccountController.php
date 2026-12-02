@@ -223,6 +223,27 @@ class TwoFAccountController extends Controller
     }
 
     /**
+     * Batch import accounts from a migration payload
+     *
+     * @return JsonResponse
+     */
+    public function batchImport(TwoFAccountImportRequest $request)
+    {
+        $validated = $request->validated();
+        $payload   = Arr::has($validated, 'file')
+            ? $request->file('file')->get()
+            : $request->payload;
+
+        try {
+            $result = TwoFAccounts::batchImport($payload, Arr::get($validated, 'group_id', null));
+
+            return response()->json($result, 200);
+        } catch (\RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+    }
+
+    /**
      * Save 2FA accounts order
      *
      * @return JsonResponse

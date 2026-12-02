@@ -50,6 +50,7 @@
     ]
     const exportedAccounts = ref([])
     const isFetching = ref(false)
+    const originalPayload = ref(null)
 
     const importableCount = computed(() => {
         return exportedAccounts.value.filter(account => account.imported == -1 && account.id > -2).length
@@ -83,6 +84,7 @@
      */
     async function migrate(payload, form = null) {
         isFetching.value = true
+        originalPayload.value = payload
 
         await twofaccountService.migrate(payload, { returnError: true }).then(response => {
             response.data.forEach((data) => {
@@ -137,15 +139,37 @@
     }
 
     /**
-     * Batch stores valid accounts, even duplicates
+     * Batch stores valid accounts using a single transactional request.
+     * Sends the original payload to the backend which handles all persistence
+     * in a single database transaction (all-or-nothing).
      */
     async function createAccounts() {
-        for (let index = 0; index < exportedAccounts.value.length; index++) {
-            if (exportedAccounts.value[index].imported == -1) {
-                await createAccount(index)
+        if (! originalPayload.value) {
+            // Fallback to one-by-one import
+            for (let index = 0; index < exportedAccounts.value.length; index++) {
+                if (exportedAccounts.value[index].imported == -1) {
+                    await createAccount(index)
+                }
             }
+            twofaccounts.sortDefault()
+            return
         }
-        twofaccounts.sortDefault()
+
+        isFetching.value = true
+
+        await twofaccountService.batchImport(originalPayload.value, { returnError: true }).then(response => {
+            const result = response.data
+            notify.success({ text: t('notification.x_valid_accounts_found', { count: result.imported }) })
+            // Clear and refresh
+            exportedAccounts.value = []
+            twofaccounts.fetch(true)
+        })
+        .catch(error => {
+            notify.alert({ text: error.response?.data?.message || t('error.invalid_2fa_data') })
+        })
+        .finally(() => {
+            isFetching.value = false
+        })
     }
 
     /**
@@ -194,6 +218,13 @@
                 exportedAccounts.value.push(data)
             })
             notifyValidAccountFound()
+        }).then(() => {
+            // Read the file content for batch import
+            const reader = new FileReader()
+            reader.onload = (e) => {
+                originalPayload.value = e.target.result
+            }
+            reader.readAsText(fileInput.value.files[0])
         })
         .catch(error => {
             if (error.response.status === 422) {
