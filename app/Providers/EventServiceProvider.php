@@ -18,6 +18,7 @@ use App\Listeners\Authentication\VisitedByProxyUserListener;
 use App\Listeners\CleanIconStorage;
 use App\Listeners\DeleteRevokedTwoFAccountUserFavorites;
 use App\Listeners\DeleteRevokedTwoFAccountUserOrders;
+use App\Listeners\DeleteRevokedTwoFAccountOtpLogs;
 use App\Listeners\DeleteTwoFAccountOtpLogs;
 use App\Listeners\DeleteTwoFAccountUserOrders;
 use App\Listeners\DissociateTwofaccountFromGroup;
@@ -72,6 +73,7 @@ class EventServiceProvider extends ServiceProvider
         TwoFAccountShareRevoked::class => [
             DeleteRevokedTwoFAccountUserOrders::class,
             DeleteRevokedTwoFAccountUserFavorites::class,
+            DeleteRevokedTwoFAccountOtpLogs::class,
             SendTwoFAccountShareRevokedNotification::class,
         ],
         GroupDeleted::class => [

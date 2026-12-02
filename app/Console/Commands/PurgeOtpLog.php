@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\OtpLog;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class PurgeOtpLog extends Command
@@ -20,7 +21,7 @@ class PurgeOtpLog extends Command
      *
      * @var string
      */
-    public $description = 'Delete all OTP generation log entries older than the configurable amount of days (see env vars).';
+    public $description = 'Delete expired OTP generation log entries and orphaned logs from revoked shares or deleted accounts.';
 
     /**
      * Execute the console command.
@@ -29,14 +30,49 @@ class PurgeOtpLog extends Command
     {
         $retentionTime = config('2fauth.config.otpLogRetentionTime');
         $retentionTime = is_numeric($retentionTime) ? (int) $retentionTime : 365;
-        $date          = now()->subDays($retentionTime)->format('Y-m-d H:i:s');
+        $cutoffDate    = now()->subDays($retentionTime);
 
-        $log = OtpLog::all();
-        OtpLog::where('generated_at', '<', $date)
+        $expiredDeleted = OtpLog::where('generated_at', '<', $cutoffDate)
             ->delete();
-        $log = OtpLog::all();
-        Log::info('OTP log purged');
 
-        $this->components->info('OTP log purged successfully.');
+        $orphanedShareDeleted = OtpLog::query()
+            ->whereColumn('requester_id', '!=', 'owner_id')
+            ->whereNotExists(function ($query) {
+                $query->select(DB::raw(1))
+                    ->from('twofaccount_shares')
+                    ->whereColumn('twofaccount_shares.twofaccount_id', 'otp_logs.twofaccount_id')
+                    ->where(function ($q) {
+                        $q->where(function ($inner) {
+                            $inner->where('twofaccount_shares.scope', 'user')
+                                ->whereColumn('twofaccount_shares.shared_with_user_id', 'otp_logs.requester_id');
+                        })
+                        ->orWhere('twofaccount_shares.scope', 'all_users');
+                    });
+            })
+            ->delete();
+
+        $orphanedAccountDeleted = OtpLog::query()
+            ->whereNotExists(function ($query) {
+                $query->select(DB::raw(1))
+                    ->from('twofaccounts')
+                    ->whereColumn('twofaccounts.id', 'otp_logs.twofaccount_id');
+            })
+            ->delete();
+
+        $totalOrphaned = $orphanedShareDeleted + $orphanedAccountDeleted;
+
+        Log::info('OTP log purged', [
+            'expired_deleted'          => $expiredDeleted,
+            'orphaned_share_deleted'   => $orphanedShareDeleted,
+            'orphaned_account_deleted' => $orphanedAccountDeleted,
+            'retention_days'           => $retentionTime,
+            'cutoff_date'              => $cutoffDate->toDateTimeString(),
+        ]);
+
+        $this->components->info(sprintf(
+            'OTP log purged: %d expired + %d orphaned entries deleted.',
+            $expiredDeleted,
+            $totalOrphaned
+        ));
     }
 }
